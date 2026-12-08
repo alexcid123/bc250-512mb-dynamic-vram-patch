@@ -1,0 +1,11 @@
+build-*/
+out/
+dkms/build/
+dkms/out/
+*.ko
+*.rpm
+*.o
+*.mod*
+modules.order
+Module.symvers
+.DS_Store

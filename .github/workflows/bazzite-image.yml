@@ -1,0 +1,97 @@
+# Reconstruit l'image Bazzite BC-250 quand Bazzite ou le patch change.
+# Si le patch ne s'applique plus ou si une verification echoue, rien n'est
+# publie : la console garde la derniere image valable.
+name: Image Bazzite BC-250
+
+on:
+  schedule:
+    - cron: "17 5 * * *"
+  push:
+    branches: [main]
+    paths:
+      - "*.patch"
+      - build-and-test-bc250.sh
+      - "image/**"
+      - .github/workflows/bazzite-image.yml
+  workflow_dispatch:
+    inputs:
+      forcer:
+        description: Reconstruire meme si rien n'a change
+        type: boolean
+        default: false
+
+concurrency:
+  group: image
+  cancel-in-progress: false
+
+env:
+  BASE: ghcr.io/ublue-os/bazzite-deck
+
+jobs:
+  image:
+    if: github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
+    runs-on: ubuntu-26.04
+    timeout-minutes: 120
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      - name: Chercher un changement
+        id: etat
+        env:
+          FORCER: ${{ inputs.forcer }}
+          PROPRIETAIRE: ${{ github.repository_owner }}
+        run: |
+          set -euo pipefail
+          image="ghcr.io/${PROPRIETAIRE,,}/bazzite-deck-bc250"
+          skopeo inspect --retry-times 3 "docker://${BASE}:stable" > base.json
+          digest="$(jq -er .Digest base.json)"
+          version="$(jq -er '.Labels["org.opencontainers.image.version"]' base.json)"
+          source="$(cat ./*.patch build-and-test-bc250.sh image/* | sha256sum | cut -c1-16)"
+          publiee="$(skopeo inspect "docker://${image}:stable" 2>/dev/null \
+            | jq -r '"\(.Labels["bc250.base"]) \(.Labels["bc250.source"])"' || true)"
+          construire=true
+          if [[ "${publiee}" == "${digest} ${source}" && "${FORCER}" != true ]]; then
+            construire=false
+          fi
+          {
+            echo "image=${image}"
+            echo "digest=${digest}"
+            echo "version=${version}"
+            echo "source=${source}"
+            echo "construire=${construire}"
+          } >> "${GITHUB_OUTPUT}"
+          echo "Bazzite ${version} (${digest}), reconstruction : ${construire}" >> "${GITHUB_STEP_SUMMARY}"
+
+      - name: Liberer de la place
+        if: steps.etat.outputs.construire == 'true'
+        uses: ublue-os/remove-unwanted-software@695eb75bc387dbcd9685a8e72d23439d8686cba6
+
+      - name: Construire et verifier
+        if: steps.etat.outputs.construire == 'true'
+        env:
+          IMAGE: ${{ steps.etat.outputs.image }}
+          DIGEST: ${{ steps.etat.outputs.digest }}
+          SOURCE: ${{ steps.etat.outputs.source }}
+        run: |
+          podman build --file image/Containerfile \
+            --build-arg "BASE_IMAGE=${BASE}@${DIGEST}" \
+            --label "bc250.base=${DIGEST}" \
+            --label "bc250.source=${SOURCE}" \
+            --label "org.opencontainers.image.source=https://github.com/${GITHUB_REPOSITORY}" \
+            --tag "${IMAGE}:stable" .
+
+      - name: Publier
+        if: steps.etat.outputs.construire == 'true'
+        env:
+          IMAGE: ${{ steps.etat.outputs.image }}
+          VERSION: ${{ steps.etat.outputs.version }}
+          JETON: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          podman login ghcr.io --username "${GITHUB_ACTOR}" --password-stdin <<< "${JETON}"
+          # La version datee d'abord : "stable" n'avance que si tout est deja en ligne
+          podman push --retry 3 "${IMAGE}:stable" "docker://${IMAGE}:${VERSION}-${GITHUB_RUN_NUMBER}"
+          podman push --retry 3 "${IMAGE}:stable" "docker://${IMAGE}:stable"

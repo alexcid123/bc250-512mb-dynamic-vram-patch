@@ -1,3 +1,13 @@
+---
+ontology: true
+type: reference
+domain: bc250
+status: active
+tags: [bc250, amdgpu, kernel, vram]
+summary: Technical RFC for the BC-250 512MB dynamic VRAM amdgpu patch
+related: [README, README-FR]
+---
+
 # [RFC / Patch] Fixing 512MB Dynamic VRAM (`UMA_SIZE=512`) Gamescope `-ENOMEM` Crashes on AMD BC-250 (Cyan Skillfish / DCN 2.0.1)
 
 ## Summary
@@ -18,6 +28,8 @@ This repository provides a minimal, **`CHIP_CYAN_SKILLFISH`-scoped `amdgpu` kern
 ---
 
 ## Verified Real-World Results (AMD BC-250, Bazzite Deck `7.3.6-ogc4.1`)
+
+> **First v2 run on hardware** (26 December 2026, `7.3.9-ogc1.1.fc45`, Mesa 26.3.2): *Guardians of the Galaxy* at 2560x1440, three 60 s runs per version, median average FPS 53.0 (v1) vs 61.7 (v2), median 1% low 30.5 vs 45.1, no display errors. **Not a controlled comparison yet:** v2 was measured right after a reboot (90 MiB swap), v1 after almost two hours of uptime (1,083 MiB swap), so part of the difference may come from that. Only one game was measured and long-session stability is still untested. The results below were measured with v1. v2 makes redirected buffers write-combined, limits the 128 MiB reserve to UMA sizes of 1 GiB or less, and honours `amdgpu.sg_display=1` again.
 
 **Test system:** AMD BC-250, `UMA_SIZE=512`, `ttm.pages_limit=3145728` (12 GiB GTT), Bazzite Deck 45 (`kernel-7.3.6-ogc4.1.fc45.x86_64`, `mesa-26.3.1`, `gamescope-3.17.0`), `amdgpu.cyan_skillfish_dynamic_uma=1` — **4 heavy titles across 4 engines and 3 graphics APIs (DX12/VKD3D-Proton, DX11/DXVK, native Linux Vulkan)** tested back-to-back under Gamescope:
 
@@ -58,10 +70,10 @@ Because static UMA VRAM and GTT are backed by the **exact same physical 16 GiB G
 
 6 files changed — strictly scoped to `CHIP_CYAN_SKILLFISH` / `IP_VERSION(2, 0, 1)`:
 
-1. **`amdgpu_dm.c`** (`amdgpu_dm_init`): Explicitly set `init_data.flags.gpu_vm_support = false` for `IP_VERSION(2, 0, 1)` to match DCN 2.0.1 hardware.
-2. **`amdgpu_gem.c`** (`amdgpu_gem_create_ioctl`): When `adev->asic_type == CHIP_CYAN_SKILLFISH && adev->gmc.real_vram_size <= (1ULL << 30)`, redirect non-contiguous userspace `AMDGPU_GEM_DOMAIN_VRAM` allocations (`!(flags & AMDGPU_GEM_CREATE_VRAM_CONTIGUOUS)`) to `AMDGPU_GEM_DOMAIN_GTT`.
+1. **`amdgpu_dm.c`** (`amdgpu_dm_init`): Default `init_data.flags.gpu_vm_support` to `false` for `IP_VERSION(2, 0, 1)`, like `IP_VERSION(2, 0, 3)`, to match DCN 2.0.1 hardware. `amdgpu.sg_display=1` still forces it on.
+2. **`amdgpu_gem.c`** (`amdgpu_gem_create_ioctl`): When `adev->asic_type == CHIP_CYAN_SKILLFISH && adev->gmc.real_vram_size <= (1ULL << 30)`, redirect non-contiguous userspace `AMDGPU_GEM_DOMAIN_VRAM` allocations (`!(flags & AMDGPU_GEM_CREATE_VRAM_CONTIGUOUS)`) to `AMDGPU_GEM_DOMAIN_GTT`, and set `AMDGPU_GEM_CREATE_CPU_GTT_USWC` so they are write-combined like VRAM mappings instead of cached and snooped. Mesa made [the same change in RADV](https://gitlab.freedesktop.org/mesa/mesa/-/commit/ce25af1f) for evicted VRAM buffers; it is not in 26.3.1 or 26.3.2.
 3. **`amdgpu_dm_plane.c`** (`amdgpu_dm_plane_helper_prepare_fb`): Once a local (non-imported) scanout framebuffer is pinned into `TTM_PL_VRAM`, promote `rbo->preferred_domains = AMDGPU_GEM_DOMAIN_VRAM` and `rbo->allowed_domains |= AMDGPU_GEM_DOMAIN_VRAM` to prevent per-frame GTT↔VRAM ping-pong.
-4. **`amdgpu_vram_mgr.c`** (`amdgpu_vram_mgr_new`): Reserve **128 MiB** of static VRAM headroom (`max_bytes -= 128 MiB` whenever `max_bytes > 256 MiB`) for kernel and contiguous scanout allocations. Also protects fixed 4/6/8 GiB UMA splits under extreme VRAM pressure.
+4. **`amdgpu_vram_mgr.c`** (`amdgpu_vram_mgr_new`): Reserve **128 MiB** of static VRAM headroom (`max_bytes -= 128 MiB` when `real_vram_size <= 1 GiB` and `max_bytes > 256 MiB`) for kernel and contiguous scanout allocations. Fixed 4/6/8 GiB UMA splits are untouched.
 5. **`amdgpu.h` / `amdgpu_drv.c`**: Expose `amdgpu.cyan_skillfish_dynamic_uma` (int, `0444`, default `1`; pass `amdgpu.cyan_skillfish_dynamic_uma=0` on the kernel command line to disable items 2–4 for A/B testing or troubleshooting without rebuilding).
 
 ---
@@ -71,7 +83,7 @@ Because static UMA VRAM and GTT are backed by the **exact same physical 16 GiB G
 ### Patch Verification
 Verified clean apply (`patch -p1 --dry-run -F 0`, zero fuzz) against:
 - Upstream Linux `v7.3.6`
-- `OpenGamingCollective/linux` `v7.3.6-ogc4` (Bazzite Deck `7.3.6-ogc4.1.fc45`)
+- `OpenGamingCollective/linux` `v7.3.6-ogc4` (Bazzite Deck `7.3.6-ogc4.1.fc45`), `v7.3.9-ogc1` and `v7.3.9-ogc2`
 
 ### Mutable Distros (Arch, CachyOS, Fedora Workstation, Nobara, Debian, Ubuntu) — Automatic DKMS
 ```bash

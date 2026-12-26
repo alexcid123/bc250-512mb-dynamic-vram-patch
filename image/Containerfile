@@ -1,0 +1,17 @@
+# Bazzite Deck + module amdgpu BC-250 (512 Mo de VRAM dynamique).
+# Compile le patch pour le noyau exact de l'image de base. Toute erreur arrete
+# la construction : une image incomplete n'est jamais publiee.
+ARG BASE_IMAGE=ghcr.io/ublue-os/bazzite-deck:stable
+
+FROM ${BASE_IMAGE} AS build
+COPY build-and-test-bc250.sh 0001-drm-amdgpu-cyan-skillfish-fix-512mb-dynamic-uma-scanout.patch /src/
+COPY image/build.sh image/kver.sh /src/image/
+RUN bash /src/image/build.sh
+
+FROM ${BASE_IMAGE}
+COPY --from=build /rootfs/ /
+RUN --mount=type=bind,source=image,target=/ctx \
+    --mount=type=tmpfs,target=/tmp \
+    --mount=type=tmpfs,target=/var/tmp \
+    bash /ctx/install.sh
+RUN --mount=type=tmpfs,target=/run --network=none bootc container lint

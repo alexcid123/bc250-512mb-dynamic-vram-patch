@@ -1,3 +1,13 @@
+---
+ontology: true
+type: reference
+domain: bc250
+status: active
+tags: [bc250, amdgpu, kernel, vram]
+summary: Guide du patch amdgpu 512 Mo de VRAM dynamique pour la BC-250
+related: [README, RFC-EN]
+---
+
 # Patch noyau `amdgpu` — Mode 512 Mo VRAM dynamique sous Gamescope (AMD BC-250)
 
 Patch noyau Linux ciblé (`CHIP_CYAN_SKILLFISH` uniquement) permettant d'utiliser le mode **512 Mo de VRAM statique + GTT dynamique** (`UMA_SIZE=512` + `ttm.pages_limit`) sur l'**AMD BC-250** (Cyan Skillfish, PCI `1002:13fe`, DCN 2.0.1) **sans crash Gamescope** (`Failed to pin framebuffer: -ENOMEM`).
@@ -48,26 +58,65 @@ gamescope: drm: fatal flip error, aborting
 
 | Fichier | Modification | Effet concret |
 | --- | --- | --- |
-| `amdgpu_dm.c` | Force `init_data.flags.gpu_vm_support = false` pour `IP_VERSION(2, 0, 1)`. | Aligne le pilote avec le matériel réel DCN 2.0.1. |
-| `amdgpu_gem.c` | Si `CHIP_CYAN_SKILLFISH` et `real_vram_size <= 1 GiB`, redirige les allocations userspace VRAM non-contiguës vers `AMDGPU_GEM_DOMAIN_GTT`. | Les jeux utilisent directement la GDDR6 unifiée (GTT) sans jamais saturer ni fragmenter les 512 Mo d'affichage. |
+| `amdgpu_dm.c` | Met `gpu_vm_support` à `false` par défaut pour `IP_VERSION(2, 0, 1)`, comme pour DCN 2.0.3. | Aligne le pilote avec le matériel réel DCN 2.0.1. `amdgpu.sg_display=1` permet encore de le forcer pour un dépannage. |
+| `amdgpu_gem.c` | Si `CHIP_CYAN_SKILLFISH` et `real_vram_size <= 1 GiB`, redirige les allocations userspace VRAM non-contiguës vers `AMDGPU_GEM_DOMAIN_GTT`, en mode write-combined (`AMDGPU_GEM_CREATE_CPU_GTT_USWC`). | Les jeux utilisent directement la GDDR6 unifiée (GTT) sans jamais saturer ni fragmenter les 512 Mo d'affichage, et le GPU n'a pas à surveiller le cache du CPU à chaque accès. |
 | `amdgpu_dm_plane.c` | Maintient en VRAM les framebuffers locaux une fois épinglés (`preferred_domains = VRAM`, `allowed_domains |= VRAM`). | Évite tout aller-retour GTT ↔ VRAM entre chaque image. |
-| `amdgpu_vram_mgr.c` | Réserve **128 Mo** de marge en VRAM statique (dès que la VRAM dépasse 256 Mo) pour le noyau et les buffers contigus d'affichage. | Filet de sécurité valable sur tous les splits (512 Mo, 4 Go, 6 Go, 8 Go). |
-| `amdgpu.h` / `amdgpu_drv.c` | Ajoute le paramètre noyau **`amdgpu.cyan_skillfish_dynamic_uma`** (`1` = activé par défaut, `0` = désactivé). | **Interrupteur d'urgence** au démarrage dans GRUB (test A/B ou dépannage sans recompiler). |
+| `amdgpu_vram_mgr.c` | Réserve **128 Mo** de marge en VRAM statique (VRAM entre 256 Mo et 1 Go) pour le noyau et les buffers contigus d'affichage. | Filet de sécurité du mode dynamique ; les splits fixes 4/6/8 Go gardent toute leur VRAM. |
+| `amdgpu.h` / `amdgpu_drv.c` | Ajoute le paramètre noyau **`amdgpu.cyan_skillfish_dynamic_uma`** (`1` = activé par défaut, `0` = désactivé). | **Interrupteur d'urgence** au démarrage dans GRUB (test A/B ou dépannage sans recompiler). Ne change pas la correction de `amdgpu_dm.c`. |
+
+### Changements de la v2 (25 décembre 2026)
+
+- Mémoire des jeux redirigée en write-combined au lieu de cachée.
+- Réserve de 128 Mo limitée aux réglages de 1 Go et moins.
+- `amdgpu.sg_display=1` de nouveau respecté.
+- `--package-rpm` recompile le module si le patch a changé.
+
+> **Premier essai de la v2 sur la BC-250** (26 décembre 2026, noyau `7.3.9-ogc1.1.fc45`, Mesa 26.3.2) : *Guardians of the Galaxy* en 2560x1440, 3 mesures de 60 s par version, 0 erreur d'affichage.
+>
+> | | v1 | v2 |
+> | --- | --- | --- |
+> | FPS moyens (médiane) | 53,0 (50,8 à 54,2) | 61,7 (60,5 à 61,8) |
+> | 1 % pires (médiane) | 30,5 (24,6 à 33,7) | 45,1 (44,2 à 46,4) |
+>
+> **Écart à confirmer :** la v2 a été mesurée juste après un redémarrage (90 Mo de swap), la v1 après presque deux heures d'utilisation (1 083 Mo de swap). Une partie de l'écart peut venir de là. Un seul jeu a été mesuré et la stabilité sur une longue session reste à vérifier. Les résultats de la section 1 viennent de la v1.
 
 ---
 
 ## 4. Contenu du dossier
 
-- [`0001-drm-amdgpu-cyan-skillfish-fix-512mb-dynamic-uma-scanout.patch`](./0001-drm-amdgpu-cyan-skillfish-fix-512mb-dynamic-uma-scanout.patch) — Patch `git format-patch` vérifié **sans fuzz** (`-F 0`) sur Linux `v7.3.6` et `OpenGamingCollective/linux v7.3.6-ogc4`.
+- [`0001-drm-amdgpu-cyan-skillfish-fix-512mb-dynamic-uma-scanout.patch`](./0001-drm-amdgpu-cyan-skillfish-fix-512mb-dynamic-uma-scanout.patch) — Patch `git format-patch` vérifié **sans fuzz** (`-F 0`) sur Linux `v7.3.6` et `OpenGamingCollective/linux` `v7.3.6-ogc4`, `v7.3.9-ogc1` et `v7.3.9-ogc2`.
 - [`RFC-EN.md`](./RFC-EN.md) — Publication technique complète en anglais (prête pour `r/BC250Gaming`, OpenGamingCollective ou `amd-gfx`).
 - [`build-and-test-bc250.sh`](./build-and-test-bc250.sh) — Script pour **Bazzite / Fedora Atomic (`rpm-ostree`)** : compile uniquement `amdgpu.ko`, strip les symboles debug (~46 Mo), génère un RPM `kmod-amdgpu-bc250-512mb` + outils `--check`, `--upgrade-help` et `--rollback-help`.
+- [`image/`](./image/) et [`bazzite-image.yml`](./.github/workflows/bazzite-image.yml) — Construction quotidienne de l'image Bazzite avec le patch intégré.
+- [`mesure-v1-v2.py`](./mesure-v1-v2.py) — Compare les performances de la v1 et de la v2 sur la BC-250 (voir section 6).
 - [`dkms/`](./dkms/) (`dkms.conf`, `dkms-build.sh`, `install-dkms.sh`) — Installation **DKMS automatique** pour les distributions classiques (**Arch, CachyOS, Fedora Workstation, Nobara, Debian, Ubuntu**) afin que le module se recompile tout seul à chaque mise à jour du noyau.
 
 ---
 
 ## 5. Installation & gestion des mises à jour de noyau
 
-### Option A — Bazzite Deck / Fedora Atomic (`rpm-ostree`, avec rollback GRUB)
+### Option A — Bazzite Deck : image avec le patch intégré (mises à jour automatiques)
+
+Chaque jour, GitHub Actions regarde si Bazzite `stable` a changé. Si oui, il recompile le module pour le nouveau noyau et publie `ghcr.io/alexcid123/bazzite-deck-bc250:stable`. La console se met ensuite à jour normalement, depuis Steam ou avec `ujust update`.
+
+Installation, ou passage depuis le RPM de l'option B :
+```bash
+sudo rpm-ostree rebase ostree-unverified-image:docker://ghcr.io/alexcid123/bazzite-deck-bc250:stable --uninstall kmod-amdgpu-bc250-512mb
+```
+```bash
+sudo rpm-ostree initramfs --disable
+```
+Sans le RPM installé, retirer `--uninstall kmod-amdgpu-bc250-512mb`. Redémarrer, puis vérifier avec `./build-and-test-bc250.sh --check`. L'ancien système reste disponible dans GRUB.
+
+À savoir :
+- **Si le patch ne s'applique plus** à un nouveau noyau, rien n'est publié : la console garde sa dernière version et GitHub signale l'échec par e-mail. Il faut alors adapter le patch.
+- **Ne pas changer de canal de mise à jour dans Steam** (stable, bêta…) : Bazzite reviendrait à son image officielle, sans le patch.
+- **GitHub suspend la vérification quotidienne après 60 jours sans activité** sur le dépôt. Elle se réactive dans l'onglet *Actions*.
+- **L'image n'est pas signée** : sa sécurité dépend de celle du compte GitHub.
+
+Revenir à Bazzite officiel : `sudo rpm-ostree rebase ostree-image-signed:docker://ghcr.io/ublue-os/bazzite-deck:stable`.
+
+### Option B — Bazzite Deck / Fedora Atomic : RPM (`rpm-ostree`, avec rollback GRUB)
 
 1. **Compiler et empaqueter le RPM :**
    ```bash
@@ -102,7 +151,7 @@ sudo rpm-ostree initramfs --enable
 sudo systemctl reboot
 ```
 
-### Option B — Arch / CachyOS / Fedora Workstation / Nobara / Ubuntu (DKMS automatique)
+### Option C — Arch / CachyOS / Fedora Workstation / Nobara / Ubuntu (DKMS automatique)
 
 ```bash
 sudo ./dkms/install-dkms.sh
@@ -116,3 +165,16 @@ DKMS recompile et réinstalle automatiquement le module patché à chaque mise �
   amdgpu.cyan_skillfish_dynamic_uma=0
   ```
 - **Rollback complet sous Bazzite** : choisir l'entrée n°2 dans GRUB, ou lancer `sudo rpm-ostree uninstall kmod-amdgpu-bc250-512mb && sudo rpm-ostree initramfs --disable`.
+
+---
+
+## 6. Comparer la v1 et la v2
+
+`mesure-v1-v2.py` se lance sur la BC-250 sans `sudo`. Il lit les capteurs et le journal d'images de MangoHud, et n'écrit que dans `~/bc250-mesures`.
+
+1. `python3 mesure-v1-v2.py etat` affiche la version chargée et l'option de lancement à mettre dans Steam pour le jeu testé. Désactiver aussi la synchro verticale et la limite de FPS de SteamOS.
+2. Dans le jeu, charger une sauvegarde et rester dans la même scène, puis lancer `python3 mesure-v1-v2.py mesurer`. Faire **3 mesures** de 60 s.
+3. Installer la v2, redémarrer, refaire 3 mesures dans la même scène avec les mêmes réglages.
+4. `python3 mesure-v1-v2.py comparer` donne le résultat.
+
+Le script n'annonce un gain ou une perte que si l'écart atteint 2 % et si les mesures des deux versions ne se recouvrent pas. Il écarte les mesures où les FPS sont bloqués par une limite.

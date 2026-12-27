@@ -301,7 +301,7 @@ EOF
 
 Name:           kmod-amdgpu-bc250-512mb
 Version:        ${rpm_ver}
-Release:        3.bc250
+Release:        4.bc250
 Summary:        Patched amdgpu kernel module for AMD BC-250 512MB dynamic UMA scanout
 License:        MIT AND GPL-2.0-only
 ExclusiveArch:  x86_64
@@ -310,7 +310,7 @@ Source1:        bc250-amdgpu.conf
 Requires:       kernel-core = ${KVER%.x86_64}
 
 %description
-Out-of-tree patched amdgpu.ko for AMD Cyan Skillfish (BC-250, DCN 2.0.1)
+Out-of-tree patched amdgpu.ko for AMD Cyan Skillfish (BC-250)
 fixing Gamescope -ENOMEM framebuffer pinning failures in 512MB dynamic
 UMA mode while preserving 128 MiB static VRAM scanout headroom.
 

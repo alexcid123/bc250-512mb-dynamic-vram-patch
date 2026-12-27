@@ -15,7 +15,7 @@ from pathlib import Path
 BASE = Path(os.environ.get("BC250_MESURES", Path.home() / "bc250-mesures"))
 LOGS = BASE / "mangohud"
 PAQUET = "kmod-amdgpu-bc250-512mb"
-VERSIONS = {"2": "v1", "3": "v2"}          # Release du RPM -> version du patch
+VERSIONS = {"2": "v1", "3": "v2", "4": "v3"}  # Release du RPM -> version du patch
 PLAFONDS = (30, 40, 45, 50, 60, 72, 90, 120)
 MIN_MESURES = 3
 CHARGE_MIN = 70                            # % : en dessous, le GPU ne limite pas les FPS
@@ -52,7 +52,7 @@ def carte():
 
 
 def version_patch():
-    """v1/v2 d'apres le RPM du systeme demarre, None si on ne peut pas savoir."""
+    """v1/v2/v3 d'apres le RPM du systeme demarre, None si on ne peut pas savoir."""
     actif = lire("/sys/module/amdgpu/parameters/cyan_skillfish_dynamic_uma")
     if not actif:
         return None, "module amdgpu sans le patch"

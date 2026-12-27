@@ -10,7 +10,7 @@ related: [README, RFC-EN]
 
 # Patch noyau `amdgpu` — Mode 512 Mo VRAM dynamique sous Gamescope (AMD BC-250)
 
-Patch noyau Linux ciblé (`CHIP_CYAN_SKILLFISH` uniquement) permettant d'utiliser le mode **512 Mo de VRAM statique + GTT dynamique** (`UMA_SIZE=512` + `ttm.pages_limit`) sur l'**AMD BC-250** (Cyan Skillfish, PCI `1002:13fe`, DCN 2.0.1) **sans crash Gamescope** (`Failed to pin framebuffer: -ENOMEM`).
+Patch noyau Linux ciblé (`CHIP_CYAN_SKILLFISH` uniquement) permettant d'utiliser le mode **512 Mo de VRAM statique + GTT dynamique** (`UMA_SIZE=512` + `ttm.pages_limit`) sur l'**AMD BC-250** (Cyan Skillfish, PCI `1002:13fe`) **sans crash Gamescope** (`Failed to pin framebuffer: -ENOMEM`).
 
 > **Note de transparence :** Ce patch et cette documentation ont été rédigés avec assistance IA, puis compilés et validés sur une vraie AMD BC-250 sur 4 jeux par l'auteur du dépôt. Ce dépôt est partagé en tant que RFC ouvert pour tests communautaires et relecture par des développeurs noyau/DRM. Utilisation sous votre propre responsabilité (rollback GRUB et paramètre noyau d'urgence inclus).
 
@@ -44,31 +44,45 @@ gamescope: drm: fatal flip error, aborting
 ```
 
 ### Cause exacte vérifiée dans le code source Linux (`v7.3.6` / `v7.3.6-ogc4`)
-1. **Limite matérielle de DCN 2.0.1 (Cyan Skillfish) :**
+1. **Limite matérielle de l'affichage (code `dcn201_*` du pilote) :**
    - `dcn_2_0_1_offset.h` n'a aucun registre `DCN_VM_*` ni `VM_CONTEXT0_*` ;
    - `dcn201_hubbub.c` met `.init_dchub_sys_ctx = NULL` et `.init_vm_ctx = NULL` ;
    - `dcn201_resource.c` fixe `.gpuvm_enable = 0`.
    Conséquence : **les framebuffers d'affichage DOIVENT être épinglés de façon contiguë en VRAM statique (512 Mo)**.
-2. **Bug amont dans `amdgpu_dm.c` :** `0x13FE` porte le flag `AMD_IS_APU` et seul `IP_VERSION(2, 0, 3)` est filtré, laissant `gpu_vm_support = true` à tort sur DCN `2.0.1`.
+2. **Linux connaît déjà cette limite :** la carte annonce la version d'affichage **2.0.3**, pour laquelle le pilote n'affiche pas depuis la GTT par défaut [depuis 2024](https://lore.kernel.org/amd-gfx/20241004143010.444578-1-alexander.deucher@amd.com/). Les versions précédentes de ce guide y voyaient un bug de Linux, à tort.
 3. **Saturation et fragmentation du « parking » de 512 Mo :** sans patch, les jeux remplissent et fragmentent les 512 Mo à ~98 % avant de déborder vers la GTT, empêchant `amdgpu_bo_pin()` de trouver un bloc contigu pour Gamescope.
 
 ---
 
-## 3. Ce que fait le patch (6 fichiers, strictement limité à `CHIP_CYAN_SKILLFISH`)
+## 3. Ce que fait le patch (5 fichiers, strictement limité à `CHIP_CYAN_SKILLFISH`)
 
 | Fichier | Modification | Effet concret |
 | --- | --- | --- |
-| `amdgpu_dm.c` | Met `gpu_vm_support` à `false` par défaut pour `IP_VERSION(2, 0, 1)`, comme pour DCN 2.0.3. | Aligne le pilote avec le matériel réel DCN 2.0.1. `amdgpu.sg_display=1` permet encore de le forcer pour un dépannage. |
 | `amdgpu_gem.c` | Si `CHIP_CYAN_SKILLFISH` et `real_vram_size <= 1 GiB`, redirige les allocations userspace VRAM non-contiguës vers `AMDGPU_GEM_DOMAIN_GTT`, en mode write-combined (`AMDGPU_GEM_CREATE_CPU_GTT_USWC`). | Les jeux utilisent directement la GDDR6 unifiée (GTT) sans jamais saturer ni fragmenter les 512 Mo d'affichage, et le GPU n'a pas à surveiller le cache du CPU à chaque accès. |
 | `amdgpu_dm_plane.c` | Maintient en VRAM les framebuffers locaux une fois épinglés (`preferred_domains = VRAM`, `allowed_domains |= VRAM`). | Évite tout aller-retour GTT ↔ VRAM entre chaque image. |
-| `amdgpu_vram_mgr.c` | Réserve **128 Mo** de marge en VRAM statique (VRAM entre 256 Mo et 1 Go) pour le noyau et les buffers contigus d'affichage. | Filet de sécurité du mode dynamique ; les splits fixes 4/6/8 Go gardent toute leur VRAM. |
-| `amdgpu.h` / `amdgpu_drv.c` | Ajoute le paramètre noyau **`amdgpu.cyan_skillfish_dynamic_uma`** (`1` = activé par défaut, `0` = désactivé). | **Interrupteur d'urgence** au démarrage dans GRUB (test A/B ou dépannage sans recompiler). Ne change pas la correction de `amdgpu_dm.c`. |
+| `amdgpu_vram_mgr.c` | Réserve **128 Mo** de marge en VRAM statique (réglages de plus de 256 Mo, y compris 4/6/8 Go fixes) pour le noyau et les buffers contigus d'affichage. | Filet de sécurité : les jeux ne peuvent plus tout prendre. La place gardée n'est pas forcément d'un seul bloc. |
+| `amdgpu.h` / `amdgpu_drv.c` | Ajoute le paramètre noyau **`amdgpu.cyan_skillfish_dynamic_uma`** (`1` = activé par défaut, `0` = désactivé). | **Interrupteur d'urgence** au démarrage dans GRUB (test A/B ou dépannage sans recompiler). |
+
+### Changements de la v3 (27 décembre 2026)
+
+- Modification de `amdgpu_dm.c` retirée : elle visait la version d'affichage 2.0.1, que la carte n'annonce pas, et n'avait donc aucun effet. Merci à [ssanchez-mad](https://github.com/MastaG/linux-cachyos-bc250/issues/28), qui l'a trouvé.
+- Réserve de 128 Mo de nouveau active avec 4, 6 et 8 Go fixes, comme dans la v1 : [un utilisateur a signalé le même plantage avec 4 Go](https://github.com/ublue-os/bazzite/issues/6334).
+
+> **Essai de la v3 sur la BC-250** (27 décembre 2026, noyau `7.3.9-ogc1.1.fc45`) : *STAR WARS Jedi: Survivor* en `UMA_SIZE=512`, avec le stream Sunshine, une partie par version, vrai jeu seulement (menus et pauses retirés à la main).
+>
+> | | v2 (12 min) | v3 (11 min) |
+> | --- | --- | --- |
+> | FPS affichés (médiane, environ 60 au maximum) | 56,8 | 57,8 |
+> | Images en retard de plus de 25 ms, par minute | 167 | 119 |
+> | Plus long gel | 198 ms | 569 ms |
+> | Erreurs d'affichage et plantages | 0 | 0 |
+>
+> En 512 Mo, la v3 se comporte comme la v2 : les scènes n'étaient pas identiques, ces écarts ne veulent rien dire. **Aucune version n'a été testée avec plus de 1 Go de VRAM fixe** : on ne sait donc pas si la réserve suffit avec 4, 6 ou 8 Go.
 
 ### Changements de la v2 (25 décembre 2026)
 
 - Mémoire des jeux redirigée en write-combined au lieu de cachée.
-- Réserve de 128 Mo limitée aux réglages de 1 Go et moins.
-- `amdgpu.sg_display=1` de nouveau respecté.
+- Réserve de 128 Mo limitée aux réglages de 1 Go et moins (annulé dans la v3).
 - `--package-rpm` recompile le module si le patch a changé.
 
 > **Premier essai de la v2 sur la BC-250** (26 décembre 2026, noyau `7.3.9-ogc1.1.fc45`, Mesa 26.3.2) : *Guardians of the Galaxy* en 2560x1440, 3 mesures de 60 s par version, 0 erreur d'affichage.

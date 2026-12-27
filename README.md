@@ -20,22 +20,36 @@ A minimal, `CHIP_CYAN_SKILLFISH`-scoped Linux `amdgpu` kernel patch that makes *
 
 ## Why This Patch Exists
 
-On the **AMD BC-250** (Cyan Skillfish, PCI `0x1002:0x13fe`, **DCN 2.0.1**), all 16 GiB of GDDR6 are unified behind a single memory controller. Running `UMA_SIZE=512` lets CPU and GPU share ~15.5 GiB dynamically instead of wasting memory on a fixed 8/8 or 6/10 split.
+On the **AMD BC-250** (Cyan Skillfish, PCI `0x1002:0x13fe`), all 16 GiB of GDDR6 are unified behind a single memory controller. Running `UMA_SIZE=512` lets CPU and GPU share ~15.5 GiB dynamically instead of wasting memory on a fixed 8/8 or 6/10 split.
 
-However, **DCN 2.0.1 has no hardware display GPUVM / S/G scanout** (`dcn_2_0_1_offset.h` has no `DCN_VM_*` registers; `dcn201_resource.c` sets `.gpuvm_enable = 0`). Display framebuffers **must** be pinned contiguously in the 512 MiB static VRAM window. Without this patch, games fill and fragment that 512 MiB window to ~98%, causing `amdgpu_dm_plane_helper_prepare_fb()` to fail with `-ENOMEM` and Gamescope to abort (`SIGABRT`).
+However, **its display hardware has no GPUVM / S/G scanout** (`dcn_2_0_1_offset.h` has no `DCN_VM_*` registers; `dcn201_resource.c` sets `.gpuvm_enable = 0`). Display framebuffers **must** be pinned contiguously in the 512 MiB static VRAM window. Without this patch, games fill and fragment that 512 MiB window to ~98%, causing `amdgpu_dm_plane_helper_prepare_fb()` to fail with `-ENOMEM` and Gamescope to abort (`SIGABRT`).
 
-### What the Patch Does (strictly `CHIP_CYAN_SKILLFISH` / `DCN 2.0.1` only)
-1. **`amdgpu_dm.c`**: Defaults `gpu_vm_support` to `false` for DCN 2.0.1 (`IP_VERSION(2, 0, 1)`), like DCN 2.0.3, to match the hardware. `amdgpu.sg_display=1` still forces it on.
-2. **`amdgpu_gem.c`**: When `real_vram_size <= 1 GiB` on `CHIP_CYAN_SKILLFISH`, routes non-contiguous userspace VRAM allocations straight to unified GDDR6 GTT so games never starve or fragment display scanout VRAM. Redirected buffers are write-combined (`AMDGPU_GEM_CREATE_CPU_GTT_USWC`), like VRAM mappings, instead of cached and snooped.
-3. **`amdgpu_dm_plane.c`**: Keeps pinned local scanout framebuffers resident in VRAM to avoid GTT↔VRAM ping-pong between frames.
-4. **`amdgpu_vram_mgr.c`**: With static UMA of 1 GiB or less, reserves **128 MiB** of static VRAM headroom for kernel and contiguous display scanout allocations. Fixed 4/6/8 GiB splits are untouched.
-5. **`amdgpu.h` / `amdgpu_drv.c`**: Adds an emergency opt-out kernel parameter **`amdgpu.cyan_skillfish_dynamic_uma`** (`1` = enabled by default, `0` = disabled in GRUB for A/B testing or troubleshooting).
+The driver already treats the display this way: the board reports display IP **2.0.3** in its IP discovery table, and Linux has kept S/G display off for that version [since 2024](https://lore.kernel.org/amd-gfx/20241004143010.444578-1-alexander.deucher@amd.com/). "DCN 2.0.1" is the name of the matching display code (`dcn201_*`). Earlier versions of this page wrongly called this an upstream bug.
+
+### What the Patch Does (strictly `CHIP_CYAN_SKILLFISH` only)
+1. **`amdgpu_gem.c`**: When `real_vram_size <= 1 GiB` on `CHIP_CYAN_SKILLFISH`, routes non-contiguous userspace VRAM allocations straight to unified GDDR6 GTT so games never starve or fragment display scanout VRAM. Redirected buffers are write-combined (`AMDGPU_GEM_CREATE_CPU_GTT_USWC`), like VRAM mappings, instead of cached and snooped.
+2. **`amdgpu_dm_plane.c`**: Keeps pinned local scanout framebuffers resident in VRAM to avoid GTT↔VRAM ping-pong between frames.
+3. **`amdgpu_vram_mgr.c`**: Reserves **128 MiB** of static VRAM headroom for kernel and contiguous display scanout allocations, on every split above 256 MiB, including fixed 4/6/8 GiB. It limits how much games can take; it does not guarantee one contiguous free block.
+4. **`amdgpu.h` / `amdgpu_drv.c`**: Adds an emergency opt-out kernel parameter **`amdgpu.cyan_skillfish_dynamic_uma`** (`1` = enabled by default, `0` = disabled in GRUB for A/B testing or troubleshooting).
 
 ---
 
 ## Verified Results on AMD BC-250
 
-> **First v2 run on hardware** (26 December 2026, `7.3.9-ogc1.1.fc45`, Mesa 26.3.2): *Guardians of the Galaxy* at 2560x1440, three 60 s runs per version, median average FPS 53.0 (v1) vs 61.7 (v2), median 1% low 30.5 vs 45.1, no display errors. **Not a controlled comparison yet:** v2 was measured right after a reboot (90 MiB swap), v1 after almost two hours of uptime (1,083 MiB swap), so part of the difference may come from that. Only one game was measured and long-session stability is still untested. The results below were measured with v1. v2 makes redirected buffers write-combined, limits the 128 MiB reserve to UMA sizes of 1 GiB or less, and honours `amdgpu.sg_display=1` again.
+> **v3 (27 December 2026)** drops the `amdgpu_dm.c` change, which had no effect ([found by ssanchez-mad](https://github.com/MastaG/linux-cachyos-bc250/issues/28), thank you), and applies the 128 MiB reserve to fixed 4/6/8 GiB splits again, after [a user reported the same crash with 4 GiB](https://github.com/ublue-os/bazzite/issues/6334). **No version has been tested on hardware with more than 1 GiB of static UMA**, so whether the reserve is enough there is unknown.
+>
+> At `UMA_SIZE=512`, v3 performs like v2. *STAR WARS Jedi: Survivor* on `7.3.9-ogc1.1.fc45`, game streamed with Sunshine, one session per version, active play only (menus and pauses removed by hand):
+>
+> | | v2 (12 min) | v3 (11 min) |
+> | --- | --- | --- |
+> | Median displayed FPS (about 60 max) | 56.8 | 57.8 |
+> | Frames later than 25 ms, per minute | 167 | 119 |
+> | Longest freeze | 198 ms | 569 ms |
+> | Pin failures, flip errors, crashes | 0 | 0 |
+>
+> The scenes were not identical, so these differences are not meaningful.
+
+> **First v2 run on hardware** (26 December 2026, `7.3.9-ogc1.1.fc45`, Mesa 26.3.2): *Guardians of the Galaxy* at 2560x1440, three 60 s runs per version, median average FPS 53.0 (v1) vs 61.7 (v2), median 1% low 30.5 vs 45.1, no display errors. **Not a controlled comparison yet:** v2 was measured right after a reboot (90 MiB swap), v1 after almost two hours of uptime (1,083 MiB swap), so part of the difference may come from that. Only one game was measured and long-session stability is still untested. The results below were measured with v1. v2 makes redirected buffers write-combined.
 
 Tested on **Bazzite Deck 45** (`kernel-7.3.6-ogc4.1.fc45.x86_64`, `mesa-26.3.1`, `gamescope-3.17.0`), `UMA_SIZE=512`, `ttm.pages_limit=3145728` (12 GiB GTT), `amdgpu.cyan_skillfish_dynamic_uma=1`:
 
